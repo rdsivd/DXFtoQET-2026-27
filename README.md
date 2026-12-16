@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # DXF → QElectroTech Converter (Python/PySide6)
 
 ## Status
@@ -46,3 +47,12 @@ or scripts/build_linux.sh. PyInstaller builds are OS-specific and are not prebui
 
 ## Reference
 https://github.com/qelectrotech/qelectrotech-elements/tree/c74a97a96baf055309b4976e2c2ce9506f621cb5/10_electric/10_allpole
+=======
+# DXFtoQET-2026-27
+
+Program converts dxf files into QET elmt files
+
+Pre versionfor converting dxf project files to qet project files
+
+<img width="1256" height="865" alt="image" src="https://github.com/user-attachments/assets/16187511-7b60-401a-b104-566ecd39a39b" />
+>>>>>>> origin/main
