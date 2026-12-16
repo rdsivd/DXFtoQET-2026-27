@@ -1,0 +1,52 @@
+"""QET element XML exporter; intentionally conservative: lines, polygons, text.
+No automatic electrical terminals are invented from CAD geometry.
+"""
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def _fmt(n):
+    return f'{float(n):.4f}'.rstrip('0').rstrip('.') or '0'
+
+def export_element(drawing, destination, *, scale=1.0, name=None, margin=10):
+    if not math.isfinite(scale) or scale <= 0: raise ValueError('Scale must be positive and finite')
+    bounds = drawing.bounds()
+    if bounds is None: raise ValueError('No supported geometry to export')
+    x0,y0,x1,y1 = bounds
+    width = max(20, math.ceil(((x1-x0)*scale+2*margin)/10)*10)
+    height = max(20, math.ceil(((y1-y0)*scale+2*margin)/10)*10)
+    root = ET.Element('definition', {'type':'element','width':str(width),'height':str(height),
+        'hotspot_x':str(width//2),'hotspot_y':str(height//2),'orientation':'dnnn',
+        'version':'0.100.0'})
+    names = ET.SubElement(root,'names')
+    ET.SubElement(names,'name',{'lang':'en'}).text = name or Path(destination).stem
+    ET.SubElement(root,'informations').text = 'Converted from DXF; verify before electrical use.'
+    desc = ET.SubElement(root,'description')
+    # QET drawing coordinates are relative to the hotspot; Y axis points down.
+    def xy(p):
+        return (margin+(p[0]-x0)*scale-width/2,
+                margin+(y1-p[1])*scale-height/2)
+    for shape in drawing.shapes:
+        if shape.kind == 'text':
+            x,y = xy(shape.points[0])
+            ET.SubElement(desc,'text', {'x':_fmt(x),'y':_fmt(y),
+                'size':str(max(1,round(shape.size*scale))), 'text':shape.text})
+            continue
+        pts = [xy(p) for p in shape.points]
+        if len(pts) < 2: continue
+        if shape.closed and len(pts)>2 and pts[-1] == pts[0]: pts.pop()
+        if len(pts) == 2:
+            ET.SubElement(desc,'line', {'x1':_fmt(pts[0][0]),'y1':_fmt(pts[0][1]),
+                'x2':_fmt(pts[1][0]),'y2':_fmt(pts[1][1]),'antialias':'true'})
+        else:
+            attrs = {'closed':str(shape.closed).lower(),'antialias':'true'}
+            for i,(x,y) in enumerate(pts,1):
+                attrs[f'x{i}'] = _fmt(x)
+                attrs[f'y{i}'] = _fmt(y)
+            ET.SubElement(desc,'polygon',attrs)
+    ET.indent(root,space='  ')
+    path = Path(destination)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    ET.ElementTree(root).write(path,encoding='utf-8',xml_declaration=True)
+    return path

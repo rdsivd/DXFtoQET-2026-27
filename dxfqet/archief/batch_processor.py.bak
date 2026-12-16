@@ -1,0 +1,60 @@
+"""Batch processor usable without Qt and from the GUI worker thread."""
+from dataclasses import dataclass
+from pathlib import Path
+from datetime import datetime
+import logging
+from .dxf_reader import load_dxf, Cancelled
+from .qet_exporter import export_element
+from .qet_validator import validate_element
+
+@dataclass
+class Result:
+    source: Path
+    output: Path | None
+    status: str
+    warnings: list[str]
+    message: str = ''
+
+def collect_files(paths, recursive=False):
+    files=[]
+    for p in map(Path,paths):
+        if p.is_file() and p.suffix.lower()=='.dxf': files.append(p)
+        elif p.is_dir(): files.extend(p.rglob('*.dxf') if recursive else p.glob('*.dxf'))
+    return sorted(set(p.resolve() for p in files))
+
+def process(files, output_dir, *, scale=1.0, overwrite=False, log=None, progress=None, cancelled=None):
+    output_dir=Path(output_dir)
+    output_dir.mkdir(parents=True,exist_ok=True)
+    results=[]
+    for index,source in enumerate(files):
+        if cancelled and cancelled(): break
+        source=Path(source)
+        output=output_dir/(source.stem+'.elmt')
+        # Avoid silently overwriting same-name files from different directories.
+        if any(r.output == output for r in results):
+            results.append(Result(source,output,'ERROR',[], 'Duplicate output name in batch'))
+            if progress: progress(index+1,len(files))
+            continue
+        try:
+            if output.exists() and not overwrite:
+                result=Result(source,output,'SKIPPED',[], 'Output exists')
+            else:
+                drawing=load_dxf(source,cancel=cancelled)
+                export_element(drawing,output,scale=scale,name=source.stem)
+                errors=validate_element(output)
+                if errors:
+                    output.unlink(missing_ok=True)
+                    result=Result(source,None,'ERROR',drawing.warnings,'; '.join(errors))
+                else:
+                    result=Result(source,output,'WARNING' if drawing.warnings else 'OK',drawing.warnings,
+                                  f'{len(drawing.shapes)} shapes; {drawing.resolved_entities} entities')
+        except Cancelled:
+            break
+        except Exception as exc:
+            result=Result(source,None,'ERROR',[],str(exc))
+        results.append(result)
+        if log:
+            log(f'[{result.status}] {source.name}: {result.message}')
+            for warning in result.warnings: log(f'[WARNING] {source.name}: {warning}')
+        if progress: progress(index+1,len(files))
+    return results

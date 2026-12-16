@@ -1,0 +1,357 @@
+"""DXF -> QET Converter GUI, v0.2. Replace dxfqet/main.py with this file.
+Compatible with the v0.1 batch_processor, dxf_reader and preview_widget modules.
+"""
+import sys
+from datetime import datetime
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+    QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+)
+from .batch_processor import collect_files, process
+from .dxf_reader import load_dxf
+from .preview_widget import PreviewWidget
+
+
+class Worker(QThread):
+    message = Signal(str)
+    progress = Signal(int, int)
+    completed = Signal(object)
+
+    def __init__(self, files, directory, scale, overwrite):
+        super().__init__()
+        self.files = list(files)
+        self.directory = directory
+        self.factor = scale
+        self.overwrite = overwrite
+        self.stop = False
+
+    def run(self):
+        results = process(
+            self.files, self.directory, scale=self.factor,
+            overwrite=self.overwrite, log=self.message.emit,
+            progress=self.progress.emit, cancelled=lambda: self.stop,
+        )
+        self.completed.emit(results)
+
+
+class QETPreview(QGraphicsView):
+    """Render the actual generated .elmt XML rather than a DXF approximation."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setBackgroundBrush(QColor('#f7f9fc'))
+
+    def show_element(self, path):
+        scene = self.scene()
+        scene.clear()
+        root = ET.parse(path).getroot()
+        desc = root.find('description')
+        if desc is None:
+            raise ValueError('QET-bestand heeft geen description')
+        pen = QPen(QColor('#123e67'))
+        pen.setWidthF(0)
+        for element in desc:
+            if element.tag == 'line':
+                vals = [float(element.get(key)) for key in ('x1', 'y1', 'x2', 'y2')]
+                scene.addLine(*vals, pen)
+            elif element.tag == 'polygon':
+                points = []
+                i = 1
+                while element.get(f'x{i}') is not None and element.get(f'y{i}') is not None:
+                    points.append((float(element.get(f'x{i}')), float(element.get(f'y{i}'))))
+                    i += 1
+                if points:
+                    path_item = QPainterPath()
+                    path_item.moveTo(*points[0])
+                    for pt in points[1:]:
+                        path_item.lineTo(*pt)
+                    if element.get('closed', 'false').lower() == 'true':
+                        path_item.closeSubpath()
+                    scene.addPath(path_item, pen)
+            elif element.tag == 'text':
+                text = element.get('text', '') or element.text or ''
+                item = scene.addText(text, QFont('Arial', max(1, int(float(element.get('size', '3'))))))
+                item.setDefaultTextColor(QColor('#123e67'))
+                item.setPos(float(element.get('x', '0')), float(element.get('y', '0')))
+        rect = scene.itemsBoundingRect().adjusted(-10, -10, 10, 10)
+        scene.setSceneRect(rect)
+        if scene.items():
+            self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.scene().items():
+            self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def wheelEvent(self, event):
+        factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
+        self.scale(factor, factor)
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('DXF → QElectroTech | Batch Converter 0.2')
+        self.resize(1250, 820)
+        self.worker = None
+        self.current_drawing = None
+        self.paths = []
+        self.results = []
+
+        main = QWidget()
+        self.setCentralWidget(main)
+        layout = QVBoxLayout(main)
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        for label, callback in [
+            ('DXF toevoegen', self.add_files),
+            ('Map toevoegen', self.add_folder),
+            ('Selectie verwijderen', self.remove_selected),
+            ('Lijst wissen', self.clear_files),
+        ]:
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            bar.addWidget(button)
+        self.recursive = QCheckBox('Inclusief submappen')
+        bar.addWidget(self.recursive)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        layout.addWidget(splitter, 1)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        self.tabs = QTabWidget()
+        left_layout.addWidget(self.tabs, 1)
+
+        input_page = QWidget()
+        input_layout = QVBoxLayout(input_page)
+        input_layout.addWidget(QLabel('Te converteren DXF-bestanden'))
+        self.files = QListWidget()
+        self.files.currentTextChanged.connect(self.preview_file)
+        input_layout.addWidget(self.files)
+        self.tabs.addTab(input_page, 'Bronbestanden')
+
+        results_page = QWidget()
+        results_layout = QVBoxLayout(results_page)
+        results_layout.addWidget(QLabel('Conversieresultaten (selecteer een item voor preview)'))
+        self.result_list = QListWidget()
+        self.result_list.currentRowChanged.connect(self.preview_result)
+        results_layout.addWidget(self.result_list)
+        self.result_details = QLabel('Nog geen resultaten.')
+        self.result_details.setWordWrap(True)
+        results_layout.addWidget(self.result_details)
+        self.tabs.addTab(results_page, 'Resultaten (0)')
+
+        left_layout.addWidget(QLabel('Uitvoermap'))
+        folder = QHBoxLayout()
+        self.output = QLineEdit(str(Path.home() / 'QET_output'))
+        folder.addWidget(self.output)
+        browse = QPushButton('Kiezen')
+        browse.clicked.connect(self.select_output)
+        folder.addWidget(browse)
+        left_layout.addLayout(folder)
+
+        settings = QHBoxLayout()
+        settings.addWidget(QLabel('Schaal'))
+        self.scale_value = QDoubleSpinBox()
+        self.scale_value.setRange(0.0001, 10000)
+        self.scale_value.setDecimals(4)
+        self.scale_value.setValue(1)
+        self.scale_value.valueChanged.connect(self.refresh_source_preview)
+        settings.addWidget(self.scale_value)
+        self.overwrite = QCheckBox('Overschrijven')
+        settings.addWidget(self.overwrite)
+        left_layout.addLayout(settings)
+
+        actions = QHBoxLayout()
+        self.start = QPushButton('Batch converteren')
+        self.start.clicked.connect(self.start_batch)
+        self.cancel = QPushButton('Annuleren')
+        self.cancel.setEnabled(False)
+        self.cancel.clicked.connect(self.cancel_batch)
+        actions.addWidget(self.start)
+        actions.addWidget(self.cancel)
+        left_layout.addLayout(actions)
+        self.progress = QProgressBar()
+        left_layout.addWidget(self.progress)
+        splitter.addWidget(left)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        self.preview_title = QLabel('Preview: selecteer een bronbestand of resultaat')
+        right_layout.addWidget(self.preview_title)
+        self.preview_tabs = QTabWidget()
+        self.source_preview = PreviewWidget()
+        self.qet_preview = QETPreview()
+        self.preview_tabs.addTab(self.source_preview, 'DXF-bron')
+        self.preview_tabs.addTab(self.qet_preview, 'Gegenereerd QET-element')
+        right_layout.addWidget(self.preview_tabs, 1)
+        splitter.addWidget(right)
+        splitter.setSizes([430, 770])
+
+        layout.addWidget(QLabel('Proceslog'))
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(10000)
+        layout.addWidget(self.log)
+        save = QPushButton('Log opslaan')
+        save.clicked.connect(self.save_log)
+        layout.addWidget(save)
+        self.log_line('Applicatie gestart')
+
+    def log_line(self, text):
+        self.log.appendPlainText(f'{datetime.now():%Y-%m-%d %H:%M:%S} {text}')
+
+    def add_paths(self, paths):
+        for p in paths:
+            path = str(Path(p).resolve())
+            if path not in self.paths:
+                self.paths.append(path)
+                self.files.addItem(path)
+
+    def add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, 'DXF-bestanden', '', 'DXF (*.dxf)')
+        self.add_paths(paths)
+
+    def add_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, 'DXF-map')
+        if folder:
+            self.add_paths(collect_files([folder], self.recursive.isChecked()))
+
+    def remove_selected(self):
+        for item in self.files.selectedItems():
+            self.paths.remove(item.text())
+            self.files.takeItem(self.files.row(item))
+
+    def clear_files(self):
+        self.paths.clear()
+        self.files.clear()
+        self.current_drawing = None
+        self.source_preview.show_drawing(None)
+
+    def select_output(self):
+        folder = QFileDialog.getExistingDirectory(self, 'Uitvoermap', self.output.text())
+        if folder:
+            self.output.setText(folder)
+
+    def preview_file(self, path):
+        if not path:
+            return
+        self.preview_title.setText(f'DXF-bron: {Path(path).name}')
+        self.preview_tabs.setCurrentIndex(0)
+        self._load_source(path)
+
+    def _load_source(self, path):
+        try:
+            self.current_drawing = load_dxf(path)
+            self.refresh_source_preview()
+            for warning in self.current_drawing.warnings:
+                self.log_line('[PREVIEW WARNING] ' + warning)
+        except Exception as exc:
+            self.current_drawing = None
+            self.source_preview.show_drawing(None)
+            self.log_line('[PREVIEW ERROR] ' + str(exc))
+
+    def refresh_source_preview(self, *args):
+        self.source_preview.show_drawing(self.current_drawing, self.scale_value.value())
+
+    def preview_result(self, row):
+        if row < 0 or row >= len(self.results):
+            self.result_details.setText('Geen resultaat geselecteerd.')
+            return
+        result = self.results[row]
+        self.result_details.setText(
+            f'Status: {result.status}\nBron: {result.source}\n'
+            f'Output: {result.output or "Geen"}\n{result.message}\n'
+            + '\n'.join(result.warnings)
+        )
+        self.preview_title.setText(f'Resultaat: {result.source.name} [{result.status}]')
+        self._load_source(str(result.source))
+        if result.output and Path(result.output).is_file():
+            try:
+                self.qet_preview.show_element(result.output)
+                self.preview_tabs.setCurrentIndex(1)
+            except Exception as exc:
+                self.qet_preview.scene().clear()
+                self.preview_tabs.setCurrentIndex(0)
+                self.log_line(f'[PREVIEW ERROR] {result.output}: {exc}')
+        else:
+            self.qet_preview.scene().clear()
+            self.preview_tabs.setCurrentIndex(0)
+
+    def start_batch(self):
+        if not self.paths:
+            QMessageBox.warning(self, 'Geen bestanden', 'Voeg eerst DXF-bestanden toe.')
+            return
+        self.results.clear()
+        self.result_list.clear()
+        self.result_details.setText('Conversie bezig...')
+        self.tabs.setTabText(1, 'Resultaten (0)')
+        self.start.setEnabled(False)
+        self.cancel.setEnabled(True)
+        self.progress.setRange(0, len(self.paths))
+        self.progress.setValue(0)
+        self.worker = Worker(self.paths, self.output.text(), self.scale_value.value(), self.overwrite.isChecked())
+        self.worker.message.connect(self.log_line)
+        self.worker.progress.connect(lambda n, total: self.progress.setValue(n))
+        self.worker.completed.connect(self.finished)
+        self.worker.start()
+
+    def cancel_batch(self):
+        if self.worker:
+            self.worker.stop = True
+            self.log_line('Annulering gevraagd')
+
+    def finished(self, results):
+        self.results = list(results)
+        self.start.setEnabled(True)
+        self.cancel.setEnabled(False)
+        colors = {'OK': '#187a36', 'WARNING': '#aa6800', 'ERROR': '#b42318', 'SKIPPED': '#667085'}
+        for result in self.results:
+            self.result_list.addItem(f'[{result.status}] {result.source.name}  →  {result.output.name if result.output else "geen output"}')
+            item = self.result_list.item(self.result_list.count() - 1)
+            item.setForeground(QColor(colors.get(result.status, '#444444')))
+            item.setToolTip(f'{result.source}\n{result.message}')
+        self.tabs.setTabText(1, f'Resultaten ({len(self.results)})')
+        self.tabs.setCurrentIndex(1)
+        if self.results:
+            self.result_list.setCurrentRow(0)
+        else:
+            self.result_details.setText('Geen bestanden verwerkt.')
+        counts = {key: sum(r.status == key for r in self.results)
+                  for key in ('OK', 'WARNING', 'ERROR', 'SKIPPED')}
+        summary = ', '.join(f'{key}={value}' for key, value in counts.items())
+        self.log_line('Batch voltooid: ' + summary)
+        QMessageBox.information(self, 'Conversieresultaten', summary)
+
+    def save_log(self):
+        path, _ = QFileDialog.getSaveFileName(self, 'Log opslaan', 'conversion.log', 'Log (*.log *.txt)')
+        if path:
+            Path(path).write_text(self.log.toPlainText(), encoding='utf-8')
+
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            QMessageBox.warning(self, 'Batch actief', 'Annuleer de batch en wacht tot deze stopt.')
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
+def main():
+    app = QApplication(sys.argv)
+    window = Window()
+    window.show()
+    return app.exec()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

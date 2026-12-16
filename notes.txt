@@ -1,0 +1,14 @@
+5. Wat moet nog worden afgewerkt?
+
+Dit is versie 0.1, een eerste ontwikkelversie, geen volledig gevalideerde vervanging van het oorspronkelijke C++-programma.
+
+De belangrijkste resterende werkzaamheden zijn:
+
+Geneste blocks uitgebreid testen met echte AutoCAD-bestanden.
+Teksten, complexe krommen en bijzondere DXF-objecten nauwkeuriger converteren.
+De preview uitbreiden met laagselectie en instelbaar referentiepunt.
+De gegenereerde elementen vergelijken met jouw specifieke QElectroTech GitHub-versie.
+De conversieresultaten daadwerkelijk in QElectroTech testen.
+Zelfstandige Windows- en Linux-programma's bouwen en controleren.
+
+Mijn advies: test eerst deze basisversie met enkele eenvoudige DXF-bestanden en vervolgens met bestanden die geneste blocks bevatten. Daarmee kunnen we de conversiemodule gericht verbeteren voordat we een definitieve executable maken.

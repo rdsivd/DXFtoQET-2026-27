@@ -1,0 +1,6 @@
+# create zip
+Compress-Archive -Path "C:\DXF_QET_Build\dist\DXF_QET_Converter" -DestinationPath "C:\DXF_QET_Build\DXF_QET_Converter_Windows_v0.21.zip" -Force
+
+# create exe
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --windowed --onedir --name DXF_QET_Converter --workpath C:\DXF_QET_Build\build --distpath C:\DXF_QET_Build\dist --specpath C:\DXF_QET_Build --collect-all ezdxf --collect-all shapely --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.QtQuickWidgets --add-data "C:\Users\Ronny.Desmedt\OneDrive\DXF_QET_Converter\dxfqet\qet_project_template.xml;dxfqet" run.py
+
