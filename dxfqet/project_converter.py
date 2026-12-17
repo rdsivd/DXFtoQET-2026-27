@@ -62,6 +62,86 @@ def _frame_extents(frame):
         raise ValueError(f'Cannot determine frame bounds for {frame.dxf.name}: {exc}') from exc
     raise ValueError(f'Frame {frame.dxf.name} has no measurable geometry')
 
+
+def _add_project_geometry(doc, frames, root, category, tmp, scale, styles, warnings, log):
+    """Add non-INSERT modelspace objects as separate embedded QET elements.
+
+    Uses the existing DXF reader/exporter unchanged. Every supported source
+    entity is copied into its own temporary DXF; its WCS coordinates are
+    preserved and translated relative to the folio's top-left origin.
+    Unsupported objects are counted explicitly rather than silently dropped.
+    """
+    import ezdxf
+    from ezdxf import bbox
+    from ezdxf.addons import Importer
+    from copy import deepcopy
+    import json
+    from collections import Counter
+    supported = {'LINE','LWPOLYLINE','POLYLINE','ARC','CIRCLE','ELLIPSE',
+                 'SPLINE','TEXT','MTEXT','HATCH','SOLID','TRACE','3DFACE'}
+    report = Counter()
+    frame_bounds = [_frame_extents(f) for f in frames]
+    diagrams = root.findall('diagram')
+    for entity in doc.modelspace():
+        typ = entity.dxftype()
+        if typ == 'INSERT':
+            continue
+        if typ not in supported:
+            report['unsupported_' + typ] += 1
+            continue
+        try:
+            bounds = bbox.extents([entity], fast=False)
+            if not bounds.has_data:
+                report['no_bounds_' + typ] += 1
+                continue
+            center_x = (bounds.extmin.x + bounds.extmax.x) / 2
+            center_y = (bounds.extmin.y + bounds.extmax.y) / 2
+            eligible = [i for i,(xmin,ymin,xmax,ymax) in enumerate(frame_bounds)
+                        if xmin <= center_x <= xmax and ymin <= center_y <= ymax]
+            if len(eligible) != 1:
+                report['ambiguous_frame_' + typ] += 1
+                continue
+            index = eligible[0]
+            xmin,ymin,xmax,ymax = frame_bounds[index]
+            temporary = ezdxf.new('R2013')
+            importer = Importer(doc, temporary)
+            importer.import_entities([entity], temporary.modelspace())
+            importer.finalize()
+            # Geometry stays in CAD world coordinates. The QET element local
+            # coordinates use the existing exporter, including its hotspot.
+            path = Path(tmp) / f'project_geometry_{index}_{report["attempted"]:05d}.dxf'
+            temporary.saveas(path)
+            drawing = load_dxf(path)
+            if not drawing.shapes:
+                report['empty_' + typ] += 1
+                continue
+            filename = f'project_geometry_{index}_{report["attempted"]:05d}.elmt'
+            elmt = Path(tmp) / filename
+            export_element(drawing, elmt, scale=scale, name=typ, styles=styles)
+            definition = ET.parse(elmt).getroot()
+            ET.SubElement(category, 'element', {'name': filename}).append(definition)
+            # World origin of the temporary DXF remains (0,0).
+            # The definition's hotspot is used to position its local origin.
+            # PROJECT_POSITION_V058: hotspot is the element's local anchor.
+            # Subtract it to prevent double translation on the QET folio.
+            x = -xmin * scale - float(definition.get('hotspot_x','0'))
+            y = ymax * scale - float(definition.get('hotspot_y','0'))
+            element = ET.SubElement(diagrams[index].find('elements'), 'element', {
+                'type': f'embed://import/{filename}', 'uuid': _uid(),
+                'x': f'{x:.3f}', 'y': f'{y:.3f}', 'orientation': '0',
+                'z': '10', 'is_movable': '1', 'freezeLabel': 'false', 'prefix': ''})
+            for child in ('terminals','inputs','elementInformations','dynamic_texts','texts_groups'):
+                ET.SubElement(element, child)
+            report['converted_' + typ] += 1
+        except Exception as exc:
+            report['failed_' + typ] += 1
+            warnings.append(f'Project geometry {typ} handle {entity.dxf.get("handle", "?")}: {exc}')
+        finally:
+            report['attempted'] += 1
+    if log:
+        log('[PROJECT GEOMETRY] ' + ', '.join(f'{k}={v}' for k,v in sorted(report.items())))
+    return dict(report)
+
 def _attributes(insert, doc):
     attrs = [(str(a.dxf.get('tag','')), str(a.dxf.get('text',''))) for a in insert.attribs]
     seen = {tag.casefold() for tag, _ in attrs}
@@ -205,6 +285,10 @@ def convert_project(source, destination, template, *, scale=1.0, styles=None, lo
                     ET.SubElement(element,tag)
                 placed += 1
             root.append(diagram)
+        # PROJECT_GEOMETRY_V057: standalone Modelspace entities.
+        geometry_report = _add_project_geometry(doc, frames, root, category,
+                                                 tmp, scale, styles, warnings, log)
+
     if not placed:
         warnings.append('No supported symbol INSERTs were placed')
     warnings.append('Titleblock is a native five-column QET grid; CAD cell geometry and attributes beyond 20 fields require mapping.')
