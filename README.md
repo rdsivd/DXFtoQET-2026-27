@@ -45,9 +45,7 @@ or scripts/build_linux.sh. PyInstaller builds are OS-specific and are not prebui
 - Build scripts and nested DXF integration tests require dependencies to be installed.
 - The existing Qt C++ code has not been completely ported; this is a new implementation.
 
-## Reference
-https://github.com/qelectrotech/qelectrotech-elements/tree/c74a97a96baf055309b4976e2c2ce9506f621cb5/10_electric/10_allpole
-=======
+
 # DXFtoQET-2026-27
 
 Program converts dxf files into QET elmt files
