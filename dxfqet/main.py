@@ -34,6 +34,8 @@ from .dxf_reader import load_dxf
 from .preview_widget import PreviewWidget
 
 
+from PySide6.QtWidgets import QStackedWidget, QFormLayout
+import xml.etree.ElementTree as ET
 class Worker(QThread):
     message = Signal(str)
     progress = Signal(int, int)
@@ -167,7 +169,7 @@ from PySide6.QtGui import QIcon
 
 from .shortcut_helper import resource_path
 
-class Window(QMainWindow):
+class LegacyWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f'DXF → QElectroTech | Batch Converter v{__version__}')
@@ -1125,5 +1127,765 @@ def main():
     return app.exec()
 
 
+class ProjectPreview(QGraphicsView):
+ def __init__(self):
+  super().__init__();self.setScene(QGraphicsScene(self));self.setBackgroundBrush(QColor('white'))
+ def load(self,path):
+  scene=self.scene();scene.clear();root=ET.parse(path).getroot()
+  d=root.find('diagram')
+  if d is None:raise ValueError('Geen QET diagram gevonden')
+  width=float(d.get('cols','1'))*float(d.get('colsize','100'))
+  height=float(d.get('rows','1'))*float(d.get('rowsize','100'))
+  scene.addRect(0,0,width,height,QPen(QColor('#333333')))
+  for e in d.findall('./elements/element'):
+   try:x=float(e.get('x','0'));y=float(e.get('y','0'))
+   except ValueError:continue
+   scene.addEllipse(x-2,y-2,4,4,QPen(QColor('#303030')))
+  self.fitInView(scene.itemsBoundingRect(),Qt.AspectRatioMode.KeepAspectRatio)
+
+class Shell(QMainWindow):
+ def __init__(self):
+  super().__init__();self.setWindowTitle('DXF to QET | GUI v0.93');self.resize(1450,850)
+  central=QWidget();self.setCentralWidget(central);outer=QVBoxLayout(central)
+  nav=QHBoxLayout();outer.addLayout(nav);self.stack=QStackedWidget();outer.addWidget(self.stack,1)
+  for index,name in enumerate(('Settings','ELMT conversion','Project conversion','Title blocks')):
+   b=QPushButton(name);b.setCheckable(True);nav.addWidget(b)
+   b.clicked.connect(lambda checked=False,i=index:self.select(i))
+   setattr(self,f'nav_{index}',b)
+  settings=QWidget();form=QFormLayout(settings)
+  form.addRow(QLabel('De bestaande converterinstellingen blijven behouden.'))
+  form.addRow(QLabel('Deze GUI-shell wijzigt geen project- of ELMT-conversiecode.'))
+  self.add_titleblock_directories_v080(settings)
+  self.stack.addWidget(settings)
+  self.elmt=LegacyWindow();self.elmt.setParent(None);self.elmt.setWindowFlags(Qt.Widget)
+  # Set white backgrounds on all existing QGraphicsView previews.
+  for view in self.elmt.findChildren(QGraphicsView):view.setBackgroundBrush(QColor('white'))
+  self.stack.addWidget(self.elmt)
+  project=QWidget();v=QVBoxLayout(project);controls=QHBoxLayout();v.addLayout(controls)
+  for title,fn in [('Open DXF',self.open_dxf),('Open QET',self.open_qet)]:
+   b=QPushButton(title);b.clicked.connect(fn);controls.addWidget(b)
+  splitter=QSplitter();v.addWidget(splitter,1)
+  self.dxf=PreviewWidget();self.dxf.setBackgroundBrush(QColor('white'))
+  self.qet=ProjectPreview();splitter.addWidget(self.dxf);splitter.addWidget(self.qet)
+  v.addWidget(QLabel('Project preview: element positions and page boundaries. Full ELMT rendering is not yet available.'))
+  self.setup_project_titleblock_v087(project)
+  self.setup_paired_project_lists_v091(project)
+  self.finish_project_gui_v092(project)
+  self.finish_project_gui_v093(project)
+  self.stack.addWidget(project)
+  self.relocate_tabs(settings,project)
+  self.setup_etiketten_v081(settings)
+  self.setup_etiketten_v082(settings)
+  self.select(1)
+ def relocate_tabs(self,settings,project):
+  """Move matched pages while keeping all unmatched pages visible in ELMT."""
+  from PySide6.QtWidgets import QTabWidget,QVBoxLayout,QGroupBox
+  settings_layout=settings.layout()
+  project_layout=project.layout()
+  moved=[]
+  for tab in list(self.elmt.findChildren(QTabWidget)):
+   if tab is self.elmt.preview_tabs:continue
+   for index in range(tab.count()-1,-1,-1):
+    title=tab.tabText(index).strip()
+    normalized=' '.join(title.lower().replace('_',' ').replace('-',' ').split())
+    is_settings=('setting' in normalized or 'instelling' in normalized)
+    is_project=('project' in normalized and ('dxf' in normalized or 'source' in normalized or 'bron' in normalized))
+    if not (is_settings or is_project):continue
+    page=tab.widget(index)
+    tab.removeTab(index)
+    if is_settings:
+     page.setParent(settings)
+     settings_layout.addRow(title,page)
+     page.show()
+     moved.append(('Settings',title))
+    else:
+     page.setParent(project)
+     project_layout.insertWidget(1,page)
+     page.show()
+     moved.append(('Project conversion',title))
+  # The v0.72 pages are never cleared or replaced. If a legacy tab is
+  # not found, leave it untouched rather than silently hiding it.
+  self.statusBar().showMessage('Moved: '+(', '.join(t for _,t in moved) if moved else 'no legacy tabs found; existing content preserved'))
+
+ def add_titleblock_directories_v080(self, settings):
+  from PySide6.QtCore import QSettings
+  from PySide6.QtWidgets import QGroupBox, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QFileDialog, QWidget
+  store = QSettings('RonnyDesmedt', 'DXFtoQET')
+  box = QGroupBox('Predefined title blocks')
+  form = QFormLayout(box)
+  self.titleblock_directory_inputs = {}
+  for key, label in [('user', 'User Etiket directory'), ('company', 'Company Etiket directory')]:
+   row = QWidget()
+   layout = QHBoxLayout(row)
+   layout.setContentsMargins(0, 0, 0, 0)
+   edit = QLineEdit(str(store.value('titleblocks/' + key, '')))
+   edit.setPlaceholderText('Selecteer map met bestaande etikettemplates')
+   edit.setObjectName('titleblock_' + key + '_directory')
+   edit.editingFinished.connect(lambda e=edit, k=key: store.setValue('titleblocks/' + k, e.text().strip()))
+   button = QPushButton('Browse...')
+   def choose(checked=False, e=edit, k=key):
+    folder = QFileDialog.getExistingDirectory(self, 'Selecteer ' + k + ' etikettenmap', e.text())
+    if folder:
+     e.setText(folder)
+     store.setValue('titleblocks/' + k, folder)
+   button.clicked.connect(choose)
+   layout.addWidget(edit, 1)
+   layout.addWidget(button)
+   form.addRow(label, row)
+   self.titleblock_directory_inputs[key] = edit
+  settings.layout().addRow(box)
+  # Move the existing collection controls, never create disconnected duplicates.
+  from PySide6.QtWidgets import QFormLayout, QGroupBox, QLabel
+  for label_text in ('User collection directory', 'Company collection directory'):
+   for label_widget in (self.elmt.findChildren(QLabel) if hasattr(self, 'elmt') else []) + settings.findChildren(QLabel):
+    if label_widget.text().strip().lower() != label_text.lower():
+     continue
+    container = label_widget.parentWidget()
+    if container is None: continue
+    layout = container.layout()
+    if not isinstance(layout, QFormLayout): continue
+    for row_index in range(layout.rowCount()):
+     item = layout.itemAt(row_index, QFormLayout.ItemRole.LabelRole)
+     if item is not None and item.widget() is label_widget:
+      taken = layout.takeRow(row_index)
+      if taken.labelItem and taken.fieldItem:
+       box.layout().addRow(taken.labelItem.widget(), taken.fieldItem.widget())
+      break
+
+
+
+ def setup_etiketten_v081(self, settings):
+  from PySide6.QtCore import Qt, QSettings
+  from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QTreeWidget, QTreeWidgetItem, QPushButton, QLabel, QGroupBox
+  from pathlib import Path
+  self.etiketten_page = QWidget()
+  layout = QVBoxLayout(self.etiketten_page)
+  layout.addWidget(QLabel('User en Company etiketten (.titleblock). Dubbelklik om te bewerken in QElectroTech.'))
+  self.etiketten_tree = QTreeWidget()
+  self.etiketten_tree.setHeaderLabels(['Etiket / map', 'Locatie'])
+  self.etiketten_tree.itemDoubleClicked.connect(self.open_etiket_v081)
+  layout.addWidget(self.etiketten_tree, 1)
+  refresh = QPushButton('Refresh')
+  refresh.clicked.connect(self.refresh_etiketten_v081)
+  layout.addWidget(refresh)
+  self.stack.addWidget(self.etiketten_page)
+  nav = self.nav_3
+  nav.setText('Title blocks')
+  self.refresh_etiketten_v081()
+
+ def refresh_etiketten_v081(self):
+  from PySide6.QtCore import Qt, QSettings
+  from PySide6.QtWidgets import QTreeWidgetItem
+  from pathlib import Path
+  tree = self.etiketten_tree
+  tree.clear()
+  settings = QSettings('RonnyDesmedt', 'DXFtoQET')
+  for key, label in [('user', 'User etiketten'), ('company', 'Company etiketten')]:
+   root = Path(str(settings.value('titleblocks/' + key, '') or ''))
+   parent = QTreeWidgetItem(tree, [label, str(root) if str(root) != '.' else '(niet ingesteld)'])
+   if not root.is_dir():
+    QTreeWidgetItem(parent, ['Directory niet gevonden of niet ingesteld', ''])
+    continue
+   nodes = {root: parent}
+   for path in sorted(root.rglob('*'), key=lambda p: (len(p.relative_to(root).parts), str(p).lower())):
+    if not path.is_dir() and path.suffix.lower() != '.titleblock':
+     continue
+    node = QTreeWidgetItem(nodes.get(path.parent, parent), [path.name, str(path)])
+    if path.is_dir():
+     nodes[path] = node
+    else:
+     node.setData(0, Qt.ItemDataRole.UserRole, str(path))
+   parent.setExpanded(True)
+  tree.resizeColumnToContents(0)
+
+ def open_etiket_v081(self, item, column):
+  import os, subprocess, shutil
+  from pathlib import Path
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QMessageBox
+  path_text = item.data(0, Qt.ItemDataRole.UserRole)
+  if not path_text:
+   return
+  path = Path(path_text)
+  if not path.is_file() or path.suffix.lower() != '.titleblock':
+   QMessageBox.warning(self, 'Etiket', 'Etiketbestand niet gevonden.')
+   return
+  # Windows file association is the supported integration point. QET may
+  # register .titleblock with its native editor; do not pass unsupported CLI flags.
+  try:
+   if os.name == 'nt':
+    os.startfile(str(path))
+   else:
+    subprocess.Popen(['xdg-open', str(path)])
+  except Exception as exc:
+   QMessageBox.warning(self, 'QET Etiket editor',
+    'Automatisch openen mislukt: ' + str(exc) + '\nOpen QElectroTech en kies de etiket-editor om dit bestand te bewerken:\n' + str(path))
+
+
+ def setup_etiketten_v082(self, settings):
+  from PySide6.QtWidgets import QWidget,QVBoxLayout,QTabWidget,QTreeWidget,QPushButton
+  self.etiketten_tabs = QTabWidget()
+  self.etiketten_trees = {}
+  for key,caption in [('user','User'),('company','Company')]:
+   page=QWidget();layout=QVBoxLayout(page)
+   tree=QTreeWidget();tree.setHeaderHidden(True)
+   tree.itemDoubleClicked.connect(self.open_etiket_v081)
+   layout.addWidget(tree)
+   button=QPushButton('Refresh')
+   button.clicked.connect(self.refresh_etiketten_v082)
+   layout.addWidget(button)
+   self.etiketten_tabs.addTab(page,caption)
+   self.etiketten_trees[key]=tree
+  self.etiketten_page.layout().addWidget(self.etiketten_tabs)
+  self.etiketten_tree.hide()
+  self.refresh_etiketten_v082()
+  self.setup_etiket_preview_v084()
+
+ def refresh_etiketten_v082(self):
+  from pathlib import Path
+  from PySide6.QtCore import Qt,QSettings
+  from PySide6.QtWidgets import QTreeWidgetItem
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  for key,tree in self.etiketten_trees.items():
+   tree.clear()
+   raw=str(settings.value('titleblocks/'+key,'') or '').strip()
+   if not raw:
+    QTreeWidgetItem(tree,['Geen etikettendirectory ingesteld']);continue
+   root=Path(raw)
+   if not root.is_dir():
+    QTreeWidgetItem(tree,['Directory niet gevonden: '+raw]);continue
+   nodes={root:tree.invisibleRootItem()}
+   for path in sorted(root.rglob('*'),key=lambda p:(len(p.relative_to(root).parts),str(p).casefold())):
+    if not path.is_dir() and path.suffix.lower()!='.titleblock':continue
+    item=QTreeWidgetItem(nodes.get(path.parent,tree.invisibleRootItem()),[path.stem if path.is_file() else path.name])
+    if path.is_dir():nodes[path]=item
+    else:
+     item.setData(0,Qt.ItemDataRole.UserRole,str(path))
+     item.setToolTip(0,str(path))
+   tree.expandToDepth(0)
+
+
+ def setup_etiket_preview_v083(self):
+  from PySide6.QtWidgets import QSplitter,QGraphicsView,QGraphicsScene,QLabel
+  from PySide6.QtCore import Qt
+  from PySide6.QtGui import QColor
+  self.etiket_previews_v083={}
+  for key,tree in self.etiketten_trees.items():
+   page=tree.parentWidget()
+   layout=page.layout()
+   layout.removeWidget(tree)
+   splitter=QSplitter(Qt.Orientation.Horizontal,page)
+   splitter.addWidget(tree)
+   view=QGraphicsView()
+   view.setScene(QGraphicsScene(view))
+   view.setBackgroundBrush(QColor('white'))
+   splitter.addWidget(view)
+   splitter.setStretchFactor(0,1)
+   splitter.setStretchFactor(1,2)
+   layout.insertWidget(0,splitter,1)
+   self.etiket_previews_v083[key]=view
+   tree.currentItemChanged.connect(lambda item,previous,k=key:self.preview_etiket_v083(k,item))
+  self.etiketten_tabs.currentChanged.connect(lambda index:self.preview_active_etiket_v083(index))
+
+ def preview_active_etiket_v083(self,index):
+  key='user' if index==0 else 'company'
+  self.preview_etiket_v083(key,self.etiketten_trees[key].currentItem())
+
+ def preview_etiket_v083(self,key,item):
+  import xml.etree.ElementTree as ET
+  from pathlib import Path
+  from PySide6.QtCore import Qt
+  from PySide6.QtGui import QPen,QColor,QFont
+  view=self.etiket_previews_v083[key]
+  scene=view.scene();scene.clear()
+  if item is None:return
+  filename=item.data(0,Qt.ItemDataRole.UserRole)
+  if not filename:return
+  try:
+   root=ET.parse(Path(filename)).getroot()
+   grid=root.find('grid')
+   if grid is None:raise ValueError('Geen QET grid')
+   widths=[]
+   for spec in grid.get('cols','').split(';'):
+    spec=spec.strip()
+    if not spec:continue
+    if spec.startswith('r') and spec.endswith('%'):
+     widths.append(100.0)
+    else:widths.append(float(spec.replace('px','')))
+   heights=[float(v.replace('px','')) for v in grid.get('rows','').split(';') if v.strip()]
+   if not widths or not heights:raise ValueError('Leeg raster')
+   xx=[0.0]
+   for w in widths:xx.append(xx[-1]+w)
+   yy=[0.0]
+   for h in heights:yy.append(yy[-1]+h)
+   pen=QPen(QColor('#333333'))
+   for field in grid.findall('field'):
+    col=int(field.get('col','0'));row=int(field.get('row','0'))
+    cs=max(1,int(field.get('colspan','1')));rs=max(1,int(field.get('rowspan','1')))
+    if col<0 or row<0 or col+cs>=len(xx) or row+rs>=len(yy):continue
+    x,y=xx[col],yy[row];w=xx[col+cs]-x;h=yy[row+rs]-y
+    scene.addRect(x,y,w,h,pen)
+    text=field.findtext('./value/translation') or field.findtext('./label/translation') or field.get('name','')
+    if text:
+     obj=scene.addText(text[:120]);obj.setDefaultTextColor(QColor('black'))
+     obj.setFont(QFont('Arial',8));obj.setPos(x+3,y+2)
+   scene.setSceneRect(0,0,xx[-1],yy[-1])
+   view.fitInView(scene.sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
+  except Exception as exc:
+   scene.addText('Preview niet beschikbaar: '+str(exc))
+
+
+ def setup_etiket_preview_v084(self):
+  from PySide6.QtWidgets import QSplitter,QGraphicsView,QGraphicsScene,QLabel
+  from PySide6.QtCore import Qt
+  from PySide6.QtGui import QColor
+  self.etiket_previews_v084={}
+  for key,tree in self.etiketten_trees.items():
+   page=tree.parentWidget()
+   layout=page.layout()
+   layout.removeWidget(tree)
+   splitter=QSplitter(Qt.Orientation.Horizontal,page)
+   splitter.addWidget(tree)
+   view=QGraphicsView()
+   view.setScene(QGraphicsScene(view))
+   view.setBackgroundBrush(QColor('white'))
+   splitter.addWidget(view)
+   tree.setMinimumWidth(180)
+   view.setMinimumWidth(300)
+   splitter.setChildrenCollapsible(False)
+   splitter.setStretchFactor(0,0)
+   splitter.setStretchFactor(1,1)
+   splitter.setSizes([245,1100])
+   layout.insertWidget(0,splitter,1)
+   self.etiket_previews_v084[key]=view
+   tree.currentItemChanged.connect(lambda item,previous,k=key:self.preview_etiket_v086(k,item))
+  self.etiketten_tabs.currentChanged.connect(lambda index:self.preview_active_etiket_v084(index))
+
+ def preview_active_etiket_v084(self,index):
+  key='user' if index==0 else 'company'
+  self.preview_etiket_v086(key,self.etiketten_trees[key].currentItem())
+
+ def preview_etiket_v086(self,key,item):
+  import xml.etree.ElementTree as ET
+  import base64
+  from PySide6.QtGui import QPixmap,QImage
+  from PySide6.QtCore import QByteArray
+  from PySide6.QtSvg import QSvgRenderer
+  from PySide6.QtGui import QPainter
+  from pathlib import Path
+  from PySide6.QtCore import Qt,QRectF
+  from PySide6.QtGui import QColor,QPen,QFont
+  from PySide6.QtWidgets import QGraphicsTextItem
+  view=self.etiket_previews_v084[key]
+  scene=view.scene();scene.clear()
+  if item is None:return
+  filename=item.data(0,Qt.ItemDataRole.UserRole)
+  if not filename:return
+  try:
+   root=ET.parse(Path(filename)).getroot();grid=root.find('grid')
+   if grid is None:raise ValueError('Geen grid in QET etiket')
+   specs=[v.strip() for v in grid.get('cols','').split(';') if v.strip()]
+   row_specs=[v.strip() for v in grid.get('rows','').split(';') if v.strip()]
+   def dimension(spec):
+    if spec.endswith('px'):return float(spec[:-2]),None
+    if spec.startswith(('r','t')) and spec.endswith('%'):return 0.0,float(spec[1:-1])
+    return float(spec),None
+   parsed=[dimension(v) for v in specs]
+   fixed=sum(x for x,p in parsed if p is None)
+   # QET's relative columns share the remaining width. The preview uses
+   # a 1200-unit titleblock canvas, matching the QET editor default display.
+   total=max(1200.0,fixed+100.0)
+   weight=sum(p for x,p in parsed if p is not None)
+   remaining=max(0.0,total-fixed)
+   widths=[x if p is None else remaining*p/weight if weight else 0.0 for x,p in parsed]
+   heights=[float(v.removesuffix('px')) for v in row_specs]
+   if not widths or not heights:raise ValueError('Leeg raster')
+   xx=[0.0];yy=[0.0]
+   for w in widths:xx.append(xx[-1]+w)
+   for h in heights:yy.append(yy[-1]+h)
+   pen=QPen(QColor('#444444'));pen.setWidthF(0.7)
+   # All primitive cells are drawn, including empty cells.
+   for r in range(len(heights)):
+    for c in range(len(widths)):
+     scene.addRect(xx[c],yy[r],widths[c],heights[r],pen)
+   for node in grid:
+    if node.tag not in ('field','logo'):continue
+    col=int(node.get('col','0'));row=int(node.get('row','0'))
+    cs=max(1,int(node.get('colspan','1')));rs=max(1,int(node.get('rowspan','1')))
+    if col<0 or row<0 or col+cs>len(widths) or row+rs>len(heights):continue
+    x,y=xx[col],yy[row];w=xx[col+cs]-x;h=yy[row+rs]-y
+    # Cover internal primitive lines of merged regions, then redraw border.
+    if cs>1 or rs>1:
+     scene.addRect(x,y,w,h,QPen(QColor('#444444')),QColor('white'))
+    if node.tag=='logo':
+     resource=node.get('resource','')
+     logo=next((z for z in root.findall('./logos/logo') if z.get('name')==resource),None)
+     if logo is None:continue
+     image=QImage()
+     if logo.get('storage')=='base64':
+      image.loadFromData(base64.b64decode(''.join((logo.text or '').split())))
+     elif logo.get('type')=='svg':
+      svg=next((z for z in logo if z.tag.endswith('svg')),None)
+      if svg is not None:
+       renderer=QSvgRenderer(QByteArray(ET.tostring(svg,encoding='utf-8')))
+       if renderer.isValid():
+        image=QImage(max(1,int(w*2)),max(1,int(h*2)),QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter=QPainter(image);renderer.render(painter);painter.end()
+     if not image.isNull():
+      pix=scene.addPixmap(QPixmap.fromImage(image))
+      pix.setPos(x,y)
+      pix.setScale(min(w/image.width(),h/image.height()))
+     continue
+    text=(node.findtext('./value/translation') or node.findtext('./label/translation') or node.get('name','')).strip()
+    if not text:continue
+    obj=QGraphicsTextItem(text[:500]);obj.setDefaultTextColor(QColor('black'))
+    obj.setFont(QFont('Arial',max(6,min(13,int(float(node.get('fontsize','9')))))))
+    obj.setTextWidth(max(5,w-6));obj.setPos(x+3,y+2)
+    obj.setFlag(QGraphicsTextItem.GraphicsItemFlag.ItemClipsToShape,True)
+    scene.addItem(obj)
+   scene.setSceneRect(0,0,xx[-1],yy[-1]);view.fitInView(scene.sceneRect(),Qt.AspectRatioMode.KeepAspectRatio)
+  except Exception as exc:
+   scene.addText('Preview niet beschikbaar: '+str(exc))
+
+
+
+
+ def setup_project_titleblock_v087(self, project):
+  from PySide6.QtWidgets import QWidget,QHBoxLayout,QLabel,QComboBox,QPushButton
+  from PySide6.QtCore import QSettings
+  bar=QWidget(project);row=QHBoxLayout(bar);row.setContentsMargins(0,0,0,0)
+  row.addWidget(QLabel('Project title block:'))
+  self.project_titleblock_combo=QComboBox()
+  self.project_titleblock_combo.setMinimumWidth(300)
+  row.addWidget(self.project_titleblock_combo,1)
+  button=QPushButton('Refresh title blocks')
+  button.clicked.connect(self.refresh_project_titleblocks_v087)
+  row.addWidget(button)
+  project.layout().insertWidget(0,bar)
+  self.project_titleblock_combo.currentIndexChanged.connect(self.save_project_titleblock_v087)
+  self.refresh_project_titleblocks_v087()
+
+ def refresh_project_titleblocks_v087(self):
+  from pathlib import Path
+  from PySide6.QtCore import QSettings
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  saved=str(settings.value('project/titleblock','') or '')
+  combo=self.project_titleblock_combo
+  combo.blockSignals(True);combo.clear();combo.addItem('Select a title block...', '')
+  for key,label in [('user','User'),('company','Company')]:
+   directory=str(settings.value('titleblocks/'+key,'') or '').strip()
+   if not directory:continue
+   root=Path(directory)
+   if root.is_dir():
+    for file in sorted(root.rglob('*.titleblock')):
+     combo.addItem(label+' / '+str(file.relative_to(root)),str(file))
+  index=combo.findData(saved)
+  if index>=0:combo.setCurrentIndex(index)
+  combo.blockSignals(False)
+
+ def save_project_titleblock_v087(self,index):
+  from PySide6.QtCore import QSettings
+  QSettings('RonnyDesmedt','DXFtoQET').setValue('project/titleblock',self.project_titleblock_combo.currentData() or '')
+
+
+ def setup_project_results_v088(self, project):
+  from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QLabel,QListWidget,QCheckBox,QPushButton,QFileDialog,QSplitter
+  from PySide6.QtCore import Qt,QSettings
+  from pathlib import Path
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  panel=QWidget(project);layout=QVBoxLayout(panel)
+  layout.addWidget(QLabel('Converted QET projects'))
+  self.project_output_list_v088=QListWidget(panel)
+  layout.addWidget(self.project_output_list_v088,1)
+  for key,label in [('zip','Create ZIP files'),('subfolders','Create subfolders'),('overwrite','Overwrite existing output')]:
+   option=QCheckBox(label,panel)
+   option.setChecked(str(settings.value('project/'+key,False)).lower() in ('true','1'))
+   option.toggled.connect(lambda checked,k=key:settings.setValue('project/'+k,checked))
+   layout.addWidget(option)
+  refresh=QPushButton('Refresh output list',panel)
+  refresh.clicked.connect(self.refresh_project_outputs_v088)
+  layout.addWidget(refresh)
+  self.project_output_list_v088.itemDoubleClicked.connect(self.open_project_output_v088)
+  splitter=QSplitter(Qt.Orientation.Horizontal,project)
+  project_layout=project.layout()
+  project_layout.removeWidget(self.qet)
+  splitter.addWidget(self.qet)
+  splitter.addWidget(panel)
+  splitter.setSizes([850,350])
+  project_layout.addWidget(splitter,1)
+  self.refresh_project_outputs_v088()
+
+ def refresh_project_outputs_v088(self):
+  from pathlib import Path
+  from PySide6.QtCore import Qt,QSettings
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  directory=Path(str(settings.value('output_dir','') or ''))
+  if not directory.is_dir():directory=Path.home()/'QET_output'
+  self.project_output_list_v088.clear()
+  if directory.is_dir():
+   for file in sorted(directory.rglob('*.qet'),key=lambda p:p.stat().st_mtime,reverse=True)[:500]:
+    from PySide6.QtWidgets import QListWidgetItem
+    item=QListWidgetItem(file.name)
+    item.setToolTip(str(file))
+    item.setData(Qt.ItemDataRole.UserRole,str(file))
+    self.project_output_list_v088.addItem(item)
+
+ def open_project_output_v088(self,item):
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QMessageBox
+  path=item.data(Qt.ItemDataRole.UserRole)
+  try:self.qet.load(path)
+  except Exception as exc:QMessageBox.warning(self,'Project preview',str(exc))
+
+
+ def setup_project_batch_v089(self,project):
+  from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QPushButton,QCheckBox,QListWidget,QFileDialog,QLabel
+  from PySide6.QtCore import QSettings,Qt
+  from pathlib import Path
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  panel=QWidget(project);vertical=QVBoxLayout(panel)
+  vertical.addWidget(QLabel('Source DXF project files'))
+  bar=QHBoxLayout();vertical.addLayout(bar)
+  self.project_batch_files_v089=QListWidget(panel)
+  for caption,handler in [('Add DXF files',self.add_project_files_v089),('Add folder',self.add_project_folder_v089),('Remove selection',self.remove_project_selection_v089),('Clear list',self.project_batch_files_v089.clear)]:
+   button=QPushButton(caption);button.clicked.connect(handler);bar.addWidget(button)
+  opts=QHBoxLayout();vertical.addLayout(opts)
+  self.project_batch_options_v089={}
+  for key,caption in [('subfolders','Include subfolders'),('zip_sources','Include DXF files in ZIP archives'),('overwrite','Overwrite existing')]:
+   cb=QCheckBox(caption)
+   cb.setChecked(str(settings.value('project/'+key,False)).lower() in ('true','1'))
+   cb.toggled.connect(lambda state,k=key:settings.setValue('project/'+k,state))
+   opts.addWidget(cb);self.project_batch_options_v089[key]=cb
+  vertical.addWidget(self.project_batch_files_v089,1)
+  project.layout().insertWidget(1,panel,1)
+
+ def add_project_files_v089(self):
+  from PySide6.QtWidgets import QFileDialog
+  paths,_=QFileDialog.getOpenFileNames(self,'Add DXF project files','','DXF files (*.dxf)')
+  self.add_project_paths_v089(paths)
+
+ def add_project_folder_v089(self):
+  from pathlib import Path
+  from PySide6.QtWidgets import QFileDialog
+  folder=QFileDialog.getExistingDirectory(self,'Select DXF project folder')
+  if not folder:return
+  root=Path(folder)
+  paths=root.rglob('*.dxf') if self.project_batch_options_v089['subfolders'].isChecked() else root.glob('*.dxf')
+  self.add_project_paths_v089([str(p) for p in paths])
+
+ def add_project_paths_v089(self,paths):
+  from pathlib import Path
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QListWidgetItem
+  existing={self.project_batch_files_v089.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.project_batch_files_v089.count())}
+  for path in paths:
+   file=Path(path).resolve()
+   if file.suffix.lower()!='.dxf' or not file.is_file() or str(file) in existing:continue
+   item=QListWidgetItem(file.name);item.setToolTip(str(file));item.setData(Qt.ItemDataRole.UserRole,str(file))
+   self.project_batch_files_v089.addItem(item);existing.add(str(file))
+  if paths:
+   try:self.dxf.show_drawing(load_dxf(Path(paths[0])))
+   except Exception:pass
+
+ def remove_project_selection_v089(self):
+  for item in self.project_batch_files_v089.selectedItems():
+   self.project_batch_files_v089.takeItem(self.project_batch_files_v089.row(item))
+
+
+ def setup_paired_project_lists_v091(self,project):
+  from PySide6.QtWidgets import QWidget,QHBoxLayout,QVBoxLayout,QListWidget,QLabel,QPushButton,QSplitter,QFileDialog,QMessageBox
+  from PySide6.QtCore import Qt,QSettings
+  from pathlib import Path
+  import os
+  layout=project.layout()
+  # Existing source page remains functional, but its duplicate source list is hidden.
+  for label in project.findChildren(QLabel):
+   if label.text().startswith('DXF project source files (one .qet'):
+    label.hide()
+  self.project_source_v091=QListWidget(project)
+  self.project_output_v091=QListWidget(project)
+  self.project_source_v091.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+  lists=QSplitter(Qt.Orientation.Horizontal,project)
+  for title,widget in [('DXF project source files',self.project_source_v091),('QET project output files',self.project_output_v091)]:
+   pane=QWidget();v=QVBoxLayout(pane);v.setContentsMargins(0,0,0,0)
+   v.addWidget(QLabel(title));v.addWidget(widget);lists.addWidget(pane)
+  lists.setSizes([700,700]);layout.insertWidget(1,lists,1)
+  # Remove only the two standalone preview-open buttons.
+  for button in project.findChildren(QPushButton):
+   if button.text() in ('Open DXF','Open QET'):
+    button.hide()
+  self.project_source_v091.currentItemChanged.connect(self.preview_source_v091)
+  self.project_output_v091.currentItemChanged.connect(self.preview_output_v091)
+  self.project_source_v091.itemDoubleClicked.connect(lambda item:self.launch_file_v091(item))
+  self.project_output_v091.itemDoubleClicked.connect(lambda item:self.launch_file_v091(item))
+  self.refresh_project_lists_v091()
+
+ def refresh_project_lists_v091(self):
+  from pathlib import Path
+  from PySide6.QtCore import Qt,QSettings
+  from PySide6.QtWidgets import QListWidgetItem
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  # Mirror the existing source list without changing the conversion backend.
+  self.project_source_v091.clear()
+  for widget in self.elmt.findChildren(type(self.project_source_v091)):
+   if widget is self.project_source_v091:continue
+   for i in range(widget.count()):
+    item=widget.item(i)
+    path=item.data(Qt.ItemDataRole.UserRole) or item.text()
+    if str(path).lower().endswith('.dxf') and Path(str(path)).is_file():
+     copy=QListWidgetItem(Path(str(path)).name)
+     copy.setData(Qt.ItemDataRole.UserRole,str(path));self.project_source_v091.addItem(copy)
+  self.project_output_v091.clear()
+  directory=Path(str(settings.value('output_dir','') or ''))
+  if not directory.is_dir():directory=Path.home()/'QET_output'
+  if directory.is_dir():
+   for path in sorted(directory.rglob('*.qet'),key=lambda p:p.stat().st_mtime,reverse=True)[:500]:
+    item=QListWidgetItem(path.name);item.setData(Qt.ItemDataRole.UserRole,str(path));self.project_output_v091.addItem(item)
+
+ def preview_source_v091(self,item,previous):
+  from pathlib import Path
+  from PySide6.QtCore import Qt
+  if item:
+   try:self.dxf.show_drawing(load_dxf(Path(item.data(Qt.ItemDataRole.UserRole))))
+   except Exception as exc:self.statusBar().showMessage('DXF preview: '+str(exc))
+
+ def preview_output_v091(self,item,previous):
+  from PySide6.QtCore import Qt
+  if item:
+   try:self.qet.load(item.data(Qt.ItemDataRole.UserRole))
+   except Exception as exc:self.statusBar().showMessage('QET preview: '+str(exc))
+
+ def launch_file_v091(self,item):
+  import os,subprocess
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QMessageBox
+  path=item.data(Qt.ItemDataRole.UserRole)
+  try:
+   if os.name=='nt':os.startfile(path)
+   else:subprocess.Popen(['xdg-open',path])
+  except Exception as exc:QMessageBox.warning(self,'Open file',str(exc))
+
+
+ def finish_project_gui_v092(self,project):
+  from PySide6.QtWidgets import QWidget,QHBoxLayout,QPushButton,QCheckBox,QLabel,QListWidget,QFileDialog
+  from PySide6.QtCore import Qt,QSettings
+  from pathlib import Path
+  # Reuse both existing preview views. No new preview is created.
+  # Hide the legacy top source list, while retaining its conversion data.
+  from PySide6.QtWidgets import QListWidget as LW
+  lists=[w for w in project.findChildren(LW) if w not in (self.project_source_v091,self.project_output_v091)]
+  for w in lists:w.hide()
+  self.project_legacy_lists_v092=lists
+  for label in project.findChildren(QLabel):
+   if label.text().startswith('DXF project source files (one .qet'):label.hide()
+  controls=QWidget(project);row=QHBoxLayout(controls);row.setContentsMargins(0,0,0,0)
+  for caption,fn in [('Add DXF files',self.project_add_files_v092),('Add folder',self.project_add_folder_v092),('Remove selection',self.project_remove_v092),('Clear list',self.project_clear_v092)]:
+   button=QPushButton(caption);button.clicked.connect(fn);row.addWidget(button)
+  for key,caption in [('subfolders','Include subfolders'),('zip_sources','Include DXF files in ZIP archives'),('overwrite','Overwrite existing')]:
+   cb=QCheckBox(caption)
+   store=QSettings('RonnyDesmedt','DXFtoQET')
+   cb.setChecked(str(store.value('project/'+key,False)).lower() in ('true','1'))
+   cb.toggled.connect(lambda checked,k=key:QSettings('RonnyDesmedt','DXFtoQET').setValue('project/'+k,checked))
+   row.addWidget(cb)
+   setattr(self,'project_'+key+'_v092',cb)
+  project.layout().insertWidget(1,controls)
+  self.project_source_v091.itemDoubleClicked.disconnect()
+  self.project_source_v091.itemDoubleClicked.connect(self.launch_file_v091)
+  self.project_source_v091.currentItemChanged.connect(self.preview_source_v091)
+  self.project_output_v091.currentItemChanged.connect(self.preview_output_v091)
+  self.project_source_v091.setMinimumHeight(130)
+  self.project_output_v091.setMinimumHeight(130)
+  self.refresh_project_lists_v091()
+
+ def project_add_files_v092(self):
+  from PySide6.QtWidgets import QFileDialog
+  files,_=QFileDialog.getOpenFileNames(self,'Select DXF projects','','DXF files (*.dxf)')
+  self.project_add_paths_v092(files)
+
+ def project_add_folder_v092(self):
+  from PySide6.QtWidgets import QFileDialog
+  from pathlib import Path
+  folder=QFileDialog.getExistingDirectory(self,'Select source folder')
+  if folder:
+   root=Path(folder)
+   paths=root.rglob('*.dxf') if self.project_subfolders_v092.isChecked() else root.glob('*.dxf')
+   self.project_add_paths_v092([str(p) for p in paths])
+
+ def project_add_paths_v092(self,paths):
+  from pathlib import Path
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QListWidgetItem
+  current={self.project_source_v091.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.project_source_v091.count())}
+  for raw in paths:
+   path=Path(raw).resolve()
+   if not path.is_file() or path.suffix.lower()!='.dxf' or str(path) in current:continue
+   item=QListWidgetItem(path.name);item.setData(Qt.ItemDataRole.UserRole,str(path));item.setToolTip(str(path))
+   self.project_source_v091.addItem(item);current.add(str(path))
+  # Legacy converter is not silently given a different input list.
+  self.statusBar().showMessage('Project batch selection ready; conversion integration pending')
+
+ def project_remove_v092(self):
+  for item in self.project_source_v091.selectedItems():self.project_source_v091.takeItem(self.project_source_v091.row(item))
+
+ def project_clear_v092(self):
+  self.project_source_v091.clear()
+
+
+ def finish_project_gui_v093(self,project):
+  from PySide6.QtWidgets import QSplitter,QListWidget,QLabel,QPushButton,QWidget,QVBoxLayout
+  from PySide6.QtCore import Qt
+  # Move the EXISTING active source/output lists to the upper list position.
+  source=self.project_source_v091;output=self.project_output_v091
+  upper=QSplitter(Qt.Orientation.Horizontal,project)
+  for label,widget in [('DXF project source files',source),('QET project output files',output)]:
+   pane=QWidget();v=QVBoxLayout(pane);v.setContentsMargins(0,0,0,0)
+   v.addWidget(QLabel(label));v.addWidget(widget);upper.addWidget(pane)
+  upper.setSizes([700,700])
+  project.layout().insertWidget(1,upper,1)
+  # The old list's converter methods must receive the same items.
+  # Identify the legacy list by inspecting the original project controls.
+  legacy=[w for w in getattr(self,'project_legacy_lists_v092',[]) if isinstance(w,QListWidget)]
+  self.project_legacy_source_v093=legacy[0] if legacy else None
+  self.sync_project_source_v093()
+  source.model().rowsInserted.connect(lambda *args:self.sync_project_source_v093())
+  source.model().rowsRemoved.connect(lambda *args:self.sync_project_source_v093())
+  source.model().modelReset.connect(lambda *args:self.sync_project_source_v093())
+  for b in project.findChildren(QPushButton):
+   if b.text()=='Open QET project':b.hide()
+  # Retain the existing preview widgets and all conversion handlers.
+
+ def sync_project_source_v093(self):
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QListWidgetItem
+  legacy=getattr(self,'project_legacy_source_v093',None)
+  if legacy is None:return
+  legacy.clear()
+  for i in range(self.project_source_v091.count()):
+   item=self.project_source_v091.item(i)
+   path=item.data(Qt.ItemDataRole.UserRole)
+   if not path:continue
+   duplicate=QListWidgetItem(str(path))
+   duplicate.setData(Qt.ItemDataRole.UserRole,str(path))
+   legacy.addItem(duplicate)
+
+ def select(self,index):
+  self.stack.setCurrentIndex(index)
+  for i in range(4):getattr(self,f'nav_{i}').setChecked(i==index)
+ def open_dxf(self):
+  path,_=QFileDialog.getOpenFileName(self,'Open DXF','','DXF (*.dxf)')
+  if path:
+   try:self.dxf.show_drawing(load_dxf(Path(path)))
+   except Exception as e:QMessageBox.warning(self,'DXF',str(e))
+ def open_qet(self):
+  path,_=QFileDialog.getOpenFileName(self,'Open QET','','QET (*.qet)')
+  if path:
+   try:self.qet.load(path)
+   except Exception as e:QMessageBox.warning(self,'QET',str(e))
+
+Window = Shell
+
 if __name__ == '__main__':
     sys.exit(main())
+
+# FIX_V081_1: guard against premature self.elmt access
