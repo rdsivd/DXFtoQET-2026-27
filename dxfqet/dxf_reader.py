@@ -134,6 +134,31 @@ def _flatten(entity, drawing, layer, curve_segments=64, depth=0):
         except Exception as exc:
             drawing.warnings.append(f'{typ}: {exc}')
             return None
+    # V1.015: resolve annotation display geometry without altering legacy shapes.
+    if typ in ('DIMENSION', 'LEADER', 'MLEADER', 'MULTILEADER'):
+        try:
+            parts = list(entity.virtual_entities())
+        except Exception as exc:
+            drawing.warnings.append(f'[v1.015] {typ} handle={a.get("handle", "?")}: no render geometry ({exc})')
+            return None
+        shapes = []
+        for part in parts:
+            child_type = part.dxftype()
+            if child_type in ('DIMENSION', 'LEADER', 'MLEADER', 'MULTILEADER'):
+                drawing.warnings.append(f'[v1.015] Nested {child_type} in {typ}: skipped to avoid recursion')
+                continue
+            try:
+                result = _flatten(part, drawing, layer, curve_segments, depth + 1)
+                if result:
+                    shapes.extend(result if isinstance(result, list) else [result])
+            except Exception as exc:
+                drawing.warnings.append(f'[v1.015] {typ} component {child_type}: {exc}')
+        if not shapes:
+            drawing.warnings.append(f'[v1.015] {typ} handle={a.get("handle", "?")}: no convertible display geometry')
+        return shapes or None
+    if typ == 'IMAGE':
+        drawing.warnings.append(f'External raster IMAGE reference on layer {layer}: not embedded in ELMT (check linked image file). Other geometry remains convertible.')
+        return None
     drawing.warnings.append(f'Unsupported DXF entity: {typ} on layer {layer}')
     return None
 
@@ -179,6 +204,13 @@ def load_dxf(path, *, max_depth=32, curve_segments=64, cancel=None):
                 if s and s.points:
                     s.depth = depth
                     drawing.shapes.append(s)
+    # V1.015: GROUP is a relationship, not a drawable entity.
+    # Its members have already been visited through modelspace.
+    try:
+        for group_name, group in doc.groups:
+            drawing.warnings.append(f'[v1.015 GROUP] {group_name}: {len(group)} member(s), no duplicate drawing')
+    except Exception as exc:
+        drawing.warnings.append(f'[v1.015 GROUP] membership inspection failed: {exc}')
     # PAPERSPACE_FALLBACK_V021: prefer Modelspace. Only when it produces
     # no supported shapes, try each actual Paperspace layout in order.
     # VIEWPORT entities are display windows, not drawable CAD geometry.

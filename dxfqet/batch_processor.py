@@ -27,15 +27,23 @@ def process(files, output_dir, *, scale=1.0, overwrite=False, log=None, progress
     output_dir=Path(output_dir)
     output_dir.mkdir(parents=True,exist_ok=True)
     results=[]
+    # Reserve output names even if conversion later fails or is skipped.
+    # Use case-insensitive keys because the application runs on Windows.
+    reserved_names = set()
     for index,source in enumerate(files):
         if cancelled and cancelled(): break
         source=Path(source)
-        output=output_dir/(source.stem+'.elmt')
-        # Avoid silently overwriting same-name files from different directories.
-        if any(r.output == output for r in results):
-            results.append(Result(source,output,'ERROR',[], 'Duplicate output name in batch'))
-            if progress: progress(index+1,len(files))
-            continue
+        original_output = output_dir/(source.stem+'.elmt')
+        output = original_output
+        suffix = 2
+        # Preserve the original filename for the first occurrence. For subsequent
+        # occurrences choose a free suffix, never overwriting an existing suffix.
+        while output.name.casefold() in reserved_names or (output != original_output and output.exists()):
+            output = output_dir/f'{source.stem}_{suffix:03d}.elmt'
+            suffix += 1
+        reserved_names.add(output.name.casefold())
+        if output != original_output and log:
+            log(f'[INFO] {source}: output renamed {original_output.name} -> {output.name}')
         try:
             if output.exists() and not overwrite:
                 result=Result(source,output,'SKIPPED',[], 'Output exists')

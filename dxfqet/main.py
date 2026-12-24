@@ -822,9 +822,25 @@ class LegacyWindow(QMainWindow):
             try:
                 result = convert_project(source, target, template,
                     scale=self.scale_value.value(), styles=self.get_styles(), log=self.log_line,
-                    frame_names=[n.strip() for n in self.frame_block_names.text().split(',') if n.strip()])
+                    frame_names=[n.strip() for n in self.frame_block_names.text().split(',') if n.strip()],
+                    columns=self.project_columns.value(), rows=self.project_rows.value(),
+                    colsize=self.project_colsize.value(), rowsize=self.project_rowsize.value(),
+                    show_col_headers=self.project_colheaders.isChecked(),
+                    show_row_headers=self.project_rowheaders.isChecked(),
+                    keep_grid=self.project_keep_grid.isChecked(),
+                    diagnostic=(getattr(getattr(self, "project_block_mode", None), "currentIndex", lambda: 1)() == 0),
+                    titleblock_path=(str(__import__('PySide6.QtCore', fromlist=['QSettings']).QSettings('RonnyDesmedt', 'DXFtoQET').value('project/titleblock', '') or '') or None))
                 self.log_line(f'[OK] {target.name}: {result["blocks"]} blocks, {result["instances"]} placements')
                 self.show_qet_project(target)
+                # PROJECT_ANALYSIS_V1017
+                try:
+                    from .project_analysis_v1016 import write_sidecars
+                    analysis_dir = target.parent / (target.stem + '_analysis')
+                    write_sidecars([source], analysis_dir,
+                                   titleblock=str(__import__('PySide6.QtCore', fromlist=['QSettings']).QSettings('RonnyDesmedt', 'DXFtoQET').value('project/titleblock', '') or ''))
+                    self.log_line(f'[ANALYSIS] {analysis_dir / "manifest.json"}')
+                except Exception as analysis_exc:
+                    self.log_line(f'[ANALYSIS ERROR] {source.name}: {analysis_exc}')
                 succeeded += 1
             except Exception as exc:
                 self.log_line(f'[ERROR] {source.name}: {exc}')
@@ -1097,6 +1113,14 @@ class LegacyWindow(QMainWindow):
         counts = {key: sum(r.status == key for r in self.results)
                   for key in ('OK', 'WARNING', 'ERROR', 'SKIPPED')}
         summary = ', '.join(f'{key}={value}' for key, value in counts.items())
+        # Log every failed result, including errors that the worker did not emit.
+        for result in self.results:
+            if result.status == 'ERROR':
+                source = str(result.source)
+                reason = str(result.message).strip() or 'No error details supplied by converter'
+                self.log_line(f'[ERROR] {source}: {reason}')
+                for warning in result.warnings:
+                    self.log_line(f'[ERROR DETAIL] {source}: {warning}')
         self.log_line('Batch completed: ' + summary)
         QMessageBox.information(self, 'Conversion results', summary)
 
@@ -1145,7 +1169,7 @@ class ProjectPreview(QGraphicsView):
 
 class Shell(QMainWindow):
  def __init__(self):
-  super().__init__();self.setWindowTitle('DXF to QET | GUI v0.93');self.resize(1450,850)
+  super().__init__();self.setWindowTitle(f"DXF to QET | GUI v{__import__('dxfqet').__version__}");self.resize(1450,850)
   central=QWidget();self.setCentralWidget(central);outer=QVBoxLayout(central)
   nav=QHBoxLayout();outer.addLayout(nav);self.stack=QStackedWidget();outer.addWidget(self.stack,1)
   for index,name in enumerate(('Settings','ELMT conversion','Project conversion','Title blocks')):
@@ -1174,9 +1198,42 @@ class Shell(QMainWindow):
   self.finish_project_gui_v093(project)
   self.stack.addWidget(project)
   self.relocate_tabs(settings,project)
+  self.rebuild_project_panel_v095(project)
+  self.tidy_project_layout_v096(project)
+  self.connect_project_overwrite_v097(project)
   self.setup_etiketten_v081(settings)
   self.setup_etiketten_v082(settings)
+  from .block_inspector import install_block_inspector
+  install_block_inspector(self, project)
+  # V099_2_SHARED_LOG_AND_GRID
+  # Project conversion still runs in LegacyWindow, while controls live on Window.
+  if not hasattr(self, 'project_columns') or not hasattr(self, 'project_rows'):
+   raise RuntimeError('Project Columns/Rows controls are missing')
+  self.elmt.project_columns = self.project_columns
+  self.elmt.project_rows = self.project_rows
+  self.elmt.project_colsize = self.project_colsize
+  self.elmt.project_rowsize = self.project_rowsize
+  self.elmt.project_colheaders = self.project_colheaders
+  self.elmt.project_rowheaders = self.project_rowheaders
+  self.elmt.project_keep_grid = self.project_keep_grid
+  # The single log serves both ELMT and project conversion.
+  # Move the existing widget, keeping all signal connections and buttons.
+  from PySide6.QtWidgets import QDockWidget
+  log_widget = self.elmt.log.parentWidget()
+  if log_widget is None or log_widget.layout() is None:
+   raise RuntimeError('Existing process log panel not found')
+  old_parent = log_widget.parentWidget()
+  if old_parent is not None and old_parent.layout() is not None:
+   old_parent.layout().removeWidget(log_widget)
+  self.process_log_dock = QDockWidget('Process log', self)
+  self.process_log_dock.setObjectName('shared_process_log_dock')
+  self.process_log_dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea)
+  self.process_log_dock.setWidget(log_widget)
+  self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.process_log_dock)
+  self.process_log_dock.show()
   self.select(1)
+  from PySide6.QtCore import QTimer
+  QTimer.singleShot(0, lambda: self.select(1))
  def relocate_tabs(self,settings,project):
   """Move matched pages while keeping all unmatched pages visible in ELMT."""
   from PySide6.QtWidgets import QTabWidget,QVBoxLayout,QGroupBox
@@ -1196,7 +1253,7 @@ class Shell(QMainWindow):
     if is_settings:
      page.setParent(settings)
      settings_layout.addRow(title,page)
-     page.show()
+     page.show()  # removeTab hides the legacy page; show after reparenting
      moved.append(('Settings',title))
     else:
      page.setParent(project)
@@ -1268,6 +1325,10 @@ class Shell(QMainWindow):
   refresh = QPushButton('Refresh')
   refresh.clicked.connect(self.refresh_etiketten_v081)
   layout.addWidget(refresh)
+  # GUI_TITLEBLOCK_APPEND_V0972: the stack has only three pages here.
+  # Title blocks is the fourth page; do not assume a placeholder exists.
+  if self.stack.count() != 3:
+   raise RuntimeError('Expected three pages before adding Title blocks')
   self.stack.addWidget(self.etiketten_page)
   nav = self.nav_3
   nav.setText('Title blocks')
@@ -1552,13 +1613,39 @@ class Shell(QMainWindow):
 
 
  def setup_project_titleblock_v087(self, project):
-  from PySide6.QtWidgets import QWidget,QHBoxLayout,QLabel,QComboBox,QPushButton
+  from PySide6.QtWidgets import QWidget,QHBoxLayout,QLabel,QComboBox,QPushButton,QSpinBox
   from PySide6.QtCore import QSettings
   bar=QWidget(project);row=QHBoxLayout(bar);row.setContentsMargins(0,0,0,0)
   row.addWidget(QLabel('Project title block:'))
   self.project_titleblock_combo=QComboBox()
   self.project_titleblock_combo.setMinimumWidth(300)
   row.addWidget(self.project_titleblock_combo,1)
+  settings=QSettings('RonnyDesmedt','DXFtoQET')
+  row.addWidget(QLabel('Columns'))
+  self.project_columns=QSpinBox(bar)
+  self.project_columns.setRange(1,10)
+  self.project_columns.setValue(max(1,min(10,int(settings.value('project/columns',10)))))
+  self.project_columns.valueChanged.connect(lambda value: settings.setValue('project/columns',value))
+  row.addWidget(self.project_columns)
+  row.addWidget(QLabel('Rows'))
+  self.project_rows=QSpinBox(bar)
+  self.project_rows.setRange(1,100)
+  self.project_rows.setValue(max(1,min(100,int(settings.value('project/rows',8)))))
+  self.project_rows.valueChanged.connect(lambda value: settings.setValue('project/rows',value))
+  row.addWidget(self.project_rows)
+  from PySide6.QtWidgets import QCheckBox
+  # Project-only QET page properties; never modify the ELMT controls.
+  for key,label,default in (('colsize','Column width',506),('rowsize','Row height',445)):
+   row.addWidget(QLabel(label+' (px)'))
+   spin=QSpinBox(bar);spin.setRange(1,10000)
+   spin.setValue(max(1,min(10000,int(settings.value('project/'+key,default)))))
+   spin.valueChanged.connect(lambda value,k=key: settings.setValue('project/'+k,value))
+   setattr(self,'project_'+key,spin);row.addWidget(spin)
+  for key,label in (('colheaders','Column headers'),('rowheaders','Row headers'),('keep_grid','Keep grid')):
+   box=QCheckBox(label,bar)
+   box.setChecked(str(settings.value('project/'+key,'true')).lower() in ('true','1','yes'))
+   box.toggled.connect(lambda checked,k=key: settings.setValue('project/'+k,checked))
+   setattr(self,'project_'+key,box);row.addWidget(box)
   button=QPushButton('Refresh title blocks')
   button.clicked.connect(self.refresh_project_titleblocks_v087)
   row.addWidget(button)
@@ -1833,26 +1920,20 @@ class Shell(QMainWindow):
 
 
  def finish_project_gui_v093(self,project):
-  from PySide6.QtWidgets import QSplitter,QListWidget,QLabel,QPushButton,QWidget,QVBoxLayout
-  from PySide6.QtCore import Qt
-  # Move the EXISTING active source/output lists to the upper list position.
-  source=self.project_source_v091;output=self.project_output_v091
-  upper=QSplitter(Qt.Orientation.Horizontal,project)
-  for label,widget in [('DXF project source files',source),('QET project output files',output)]:
-   pane=QWidget();v=QVBoxLayout(pane);v.setContentsMargins(0,0,0,0)
-   v.addWidget(QLabel(label));v.addWidget(widget);upper.addWidget(pane)
-  upper.setSizes([700,700])
-  project.layout().insertWidget(1,upper,1)
-  # The old list's converter methods must receive the same items.
-  # Identify the legacy list by inspecting the original project controls.
-  legacy=[w for w in getattr(self,'project_legacy_lists_v092',[]) if isinstance(w,QListWidget)]
-  self.project_legacy_source_v093=legacy[0] if legacy else None
+  # FIX_PROJECT_V094: reuse the original source list and existing preview widgets.
+  from PySide6.QtWidgets import QListWidget,QPushButton
+  self.project_legacy_source_v093=next((w for w in getattr(self,'project_legacy_lists_v092',[]) if isinstance(w,QListWidget)),None)
+  # FIX_V094_1: legacy source widget is optional; do not abort GUI startup.
+  if self.project_legacy_source_v093 is None:
+   self.statusBar().showMessage('Legacy project source list unavailable; conversion linkage not verified')
+  # The active list stays visible; the legacy converter receives mirrored paths.
   self.sync_project_source_v093()
+  source=self.project_source_v091
   source.model().rowsInserted.connect(lambda *args:self.sync_project_source_v093())
   source.model().rowsRemoved.connect(lambda *args:self.sync_project_source_v093())
   source.model().modelReset.connect(lambda *args:self.sync_project_source_v093())
-  for b in project.findChildren(QPushButton):
-   if b.text()=='Open QET project':b.hide()
+  for button in project.findChildren(QPushButton):
+   if button.text() in ('Open QET project','Open DXF','Open QET'):button.hide()
   # Retain the existing preview widgets and all conversion handlers.
 
  def sync_project_source_v093(self):
@@ -1869,9 +1950,161 @@ class Shell(QMainWindow):
    duplicate.setData(Qt.ItemDataRole.UserRole,str(path))
    legacy.addItem(duplicate)
 
+
+ def rebuild_project_panel_v095(self,project):
+  from PySide6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QSplitter,QLabel,QPushButton,QCheckBox,QListWidgetItem
+  from PySide6.QtCore import Qt,QSettings
+  from pathlib import Path
+  legacy=self.elmt
+  # One source of truth: the exact list consumed by convert_project_files().
+  source=legacy.project_files
+  source.setParent(None)
+  source.show()
+  output=self.project_output_v091
+  output.setParent(None)
+  output.show()
+  for widget in (self.project_source_v091,):widget.hide()
+  # Remove the old duplicated legacy project page from the project layout.
+  for widget in project.findChildren(QWidget):
+   if widget is source or widget is output:continue
+   if widget.layout() and any(isinstance(c,QLabel) and c.text().startswith('DXF project source files (one .qet') for c in widget.findChildren(QLabel)):
+    widget.hide()
+  pane=QWidget(project);v=QVBoxLayout(pane)
+  files=QSplitter(Qt.Orientation.Horizontal)
+  for title,view in [('DXF project source files',source),('QET project output files',output)]:
+   col=QWidget();lay=QVBoxLayout(col);lay.setContentsMargins(0,0,0,0)
+   lay.addWidget(QLabel(title));lay.addWidget(view,1);files.addWidget(col)
+  v.addWidget(files,1)
+  buttons=QHBoxLayout();v.addLayout(buttons)
+  for title,callback in [('Add DXF files',self.project_add_files_v095),('Add folder',self.project_add_folder_v095),('Remove selection',self.project_remove_v095),('Clear list',source.clear),('Convert to QET projects',legacy.convert_project_files),('Analyze frames and layers',legacy.analyze_project_frames)]:
+   b=QPushButton(title);b.clicked.connect(callback);buttons.addWidget(b)
+  options=QHBoxLayout();v.addLayout(options)
+  for name,title in [('subfolders','Include subfolders'),('zip_sources','Include DXF files in ZIP archives'),('overwrite','Overwrite existing')]:
+   cb=getattr(self,'project_'+name+'_v092');cb.setParent(pane);options.addWidget(cb)
+  v.addWidget(QLabel('Frame block names (comma separated):'))
+  frame=legacy.frame_block_names;frame.setParent(pane);v.addWidget(frame)
+  project.layout().insertWidget(1,pane,2)
+  source.itemClicked.connect(lambda item:self.preview_source_v095(item))
+  source.itemDoubleClicked.connect(lambda item:self.launch_project_source_v095(item))
+  output.currentItemChanged.connect(self.preview_output_v091)
+  self.refresh_project_outputs_v095()
+ def project_add_files_v095(self):
+  from PySide6.QtWidgets import QFileDialog
+  paths,_=QFileDialog.getOpenFileNames(self,'Select DXF project files','','DXF (*.dxf)')
+  self.project_add_paths_v095(paths)
+ def project_add_folder_v095(self):
+  from PySide6.QtWidgets import QFileDialog
+  from pathlib import Path
+  folder=QFileDialog.getExistingDirectory(self,'Select DXF project folder')
+  if not folder:return
+  root=Path(folder);recursive=self.project_subfolders_v092.isChecked()
+  entries=root.rglob('*') if recursive else root.iterdir()
+  paths=[str(p) for p in entries if p.is_file() and p.suffix.lower()=='.dxf']
+  self.project_add_paths_v095(paths)
+ def project_add_paths_v095(self,paths):
+  from pathlib import Path
+  queue=self.elmt.project_files
+  existing={queue.item(i).text() for i in range(queue.count())}
+  for value in paths:
+   p=Path(value).resolve()
+   if p.is_file() and p.suffix.lower()=='.dxf' and str(p) not in existing:
+    queue.addItem(str(p));existing.add(str(p))
+ def project_remove_v095(self):
+  queue=self.elmt.project_files
+  for item in queue.selectedItems():queue.takeItem(queue.row(item))
+ def preview_source_v095(self,item):
+  from pathlib import Path
+  try:self.dxf.show_drawing(load_dxf(Path(item.text())))
+  except Exception as exc:self.statusBar().showMessage('DXF preview: '+str(exc))
+ def launch_project_source_v095(self,item):
+  self.elmt.open_dxf_in_application(item.text())
+ def refresh_project_outputs_v095(self):
+  from pathlib import Path
+  from PySide6.QtCore import Qt
+  from PySide6.QtWidgets import QListWidgetItem
+  target=self.project_output_v091;target.clear()
+  directory=Path(self.elmt.output.text()).expanduser()
+  if directory.is_dir():
+   for path in sorted(directory.glob('*.qet')):
+    item=QListWidgetItem(path.name);item.setData(Qt.ItemDataRole.UserRole,str(path));target.addItem(item)
+
+
+ def tidy_project_layout_v096(self, project):
+  # v0.96.2: Restore the v0.95 panel. Do not hide any ancestor of its lists.
+  from PySide6.QtWidgets import QWidget, QPushButton, QLabel
+  from PySide6.QtCore import Qt
+  source = self.elmt.project_files
+  output = self.project_output_v091
+  if source is None or output is None:
+   raise RuntimeError('Project source/output widgets are unavailable')
+  protected = {project}
+  for widget in (source, output):
+   current = widget
+   while current is not None and current is not project:
+    protected.add(current)
+    current = current.parentWidget()
+  # Re-show the actual panel, its lists and its existing action buttons.
+  for widget in protected:
+   widget.show()
+  # Do not hide the conversion panel merely because it contains the
+  # same four button labels as an older duplicate control row.
+  for widget in project.findChildren(QWidget):
+   if widget in protected:
+    continue
+   if widget is getattr(self, 'project_source_v091', None):
+    widget.hide()
+    continue
+   direct = widget.findChildren(QPushButton, options=Qt.FindChildOption.FindDirectChildrenOnly)
+   labels = {button.text() for button in direct}
+   if {'Add DXF files', 'Add folder', 'Remove selection', 'Clear list'} <= labels:
+    widget.hide()
+  # Frame detection retains its existing value but is not shown.
+  self.elmt.frame_block_names.hide()
+  for label in project.findChildren(QLabel):
+   if label.text().startswith('Frame block names'):
+    label.hide()
+  source.setMaximumHeight(180)
+  output.setMaximumHeight(180)
+
+
+ def connect_project_overwrite_v097(self, project):
+  from PySide6.QtWidgets import QCheckBox, QSplitter, QGraphicsView
+  from PySide6.QtCore import Qt
+  project_checkbox = getattr(self, 'project_overwrite_v092', None)
+  if not isinstance(project_checkbox, QCheckBox):
+   raise RuntimeError('Project overwrite checkbox not found')
+  candidates = [w for w in self.elmt.findChildren(QCheckBox)
+                if w is not project_checkbox and 'overwrite' in w.text().lower()]
+  if len(candidates) != 1:
+   raise RuntimeError('Expected one ELMT overwrite checkbox, found %d' % len(candidates))
+  converter_checkbox = candidates[0]
+  # The existing converter reads its original checkbox. Keep the project
+  # option synchronized instead of introducing a second overwrite mechanism.
+  project_checkbox.toggled.connect(converter_checkbox.setChecked)
+  converter_checkbox.toggled.connect(project_checkbox.setChecked)
+  converter_checkbox.setChecked(project_checkbox.isChecked())
+  # Existing viewers are reused; no new preview or list widgets are created.
+  self.elmt.project_files.setMaximumHeight(125)
+  self.project_output_v091.setMaximumHeight(125)
+  self.elmt.project_files.setMinimumHeight(85)
+  self.project_output_v091.setMinimumHeight(85)
+  for view in (self.dxf, self.qet):
+   view.setMinimumHeight(250)
+  for splitter in project.findChildren(QSplitter):
+   if any(v is splitter or splitter.isAncestorOf(v) for v in (self.dxf, self.qet)):
+    splitter.setStretchFactor(0, 1)
+    if splitter.count() > 1:splitter.setStretchFactor(1, 1)
+
  def select(self,index):
+  if not 0 <= index < self.stack.count():
+   raise RuntimeError('Invalid main GUI page')
   self.stack.setCurrentIndex(index)
-  for i in range(4):getattr(self,f'nav_{i}').setChecked(i==index)
+  # Ensure pages are never shown independently of the active stack index.
+  for i in range(self.stack.count()):
+   page = self.stack.widget(i)
+   if i != index: page.hide()
+   else: page.show()
+   getattr(self,f'nav_{i}').setChecked(i==index)
  def open_dxf(self):
   path,_=QFileDialog.getOpenFileName(self,'Open DXF','','DXF (*.dxf)')
   if path:

@@ -43,3 +43,7 @@ build/
 *.qet
 *.dxf
 *.elmt
+*.pptx
+build_dxftoqet*.py
+notes.txt
+GitHub Publissher GUI*.py
