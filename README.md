@@ -1,9 +1,9 @@
-<<<<<<< HEAD
-# DXF → QElectroTech Converter (Python/PySide6)
 
-## Status
-This is a **first functional implementation / beta**, not a validated replacement
-for the original C++ application. It has not been tested in the target QET version.
+# DXF → QElectroTech Converter (Python/PySide6)
+<img width="1254" height="1254" alt="dxftoqet converter" src="https://github.com/user-attachments/assets/ef2d2162-0115-4e08-896a-8d96cbbbcc56" />
+
+
+
 
 ## Install
 Python 3.10+ required, on Windows or Linux:
@@ -34,23 +34,15 @@ or scripts/build_linux.sh. PyInstaller builds are OS-specific and are not prebui
 - Actual compatibility with the **specific QElectroTech elements commit** supplied
   by the user has NOT been verified. The exporter uses common documented QET XML
   primitives. Test the resulting files in the installed QET editor before production.
-- No terminals, electrical metadata or dynamic text are inferred from DXF.
-- No support for external XREF file resolution, complex dynamic block evaluation,
-  dimensions, hatches, images, or all advanced DXF entities. Warnings are emitted.
-- Curve approximations are polygonal; text alignment, font, width and rotation
-  are not faithfully preserved. Preview is geometry-based, not QET-renderer-based.
+- No support for external XREF file resolution, images, or all advanced DXF entities. Warnings are emitted.
 - Preview does not yet have layer toggles, hotspot editing or true side-by-side comparison.
-- Batch outputs with duplicate filenames from different folders are rejected.
-- The UI is Dutch; errors originating from ezdxf may be English.
 - Build scripts and nested DXF integration tests require dependencies to be installed.
 - The existing Qt C++ code has not been completely ported; this is a new implementation.
 
 
 # DXFtoQET-2026-27
 
-Program converts dxf files into QET elmt files
+Program converts dxf files into QET elmt files and DXF project files into QET project files
 
-Pre versionfor converting dxf project files to qet project files
 
-<img width="1256" height="865" alt="image" src="https://github.com/user-attachments/assets/16187511-7b60-401a-b104-566ecd39a39b" />
->>>>>>> origin/main
+
