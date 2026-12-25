@@ -1147,6 +1147,8 @@ class LegacyWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     window = Window()
+    from .gui_v10270 import setup as setup_new_gui
+    setup_new_gui(window)
     window.show()
     return app.exec()
 
@@ -1233,7 +1235,7 @@ class Shell(QMainWindow):
   self.process_log_dock.show()
   self.select(1)
   from PySide6.QtCore import QTimer
-  QTimer.singleShot(0, lambda: self.select(1))
+  QTimer.singleShot(0, lambda: self.select(1) if hasattr(self,'nav_1') else None)
  def relocate_tabs(self,settings,project):
   """Move matched pages while keeping all unmatched pages visible in ELMT."""
   from PySide6.QtWidgets import QTabWidget,QVBoxLayout,QGroupBox
@@ -2104,7 +2106,7 @@ class Shell(QMainWindow):
    page = self.stack.widget(i)
    if i != index: page.hide()
    else: page.show()
-   getattr(self,f'nav_{i}').setChecked(i==index)
+   getattr(self,f'nav_{i}',None) and getattr(self,f'nav_{i}').setChecked(i==index)
  def open_dxf(self):
   path,_=QFileDialog.getOpenFileName(self,'Open DXF','','DXF (*.dxf)')
   if path:
