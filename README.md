@@ -34,14 +34,8 @@ or scripts/build_linux.sh. PyInstaller builds are OS-specific and are not prebui
 - Actual compatibility with the **specific QElectroTech elements commit** supplied
   by the user has NOT been verified. The exporter uses common documented QET XML
   primitives. Test the resulting files in the installed QET editor before production.
-- No terminals, electrical metadata or dynamic text are inferred from DXF.
-- No support for external XREF file resolution, complex dynamic block evaluation,
-  dimensions, hatches, images, or all advanced DXF entities. Warnings are emitted.
-- Curve approximations are polygonal; text alignment, font, width and rotation
-  are not faithfully preserved. Preview is geometry-based, not QET-renderer-based.
+- No support for external XREF file resolution, images, or all advanced DXF entities. Warnings are emitted.
 - Preview does not yet have layer toggles, hotspot editing or true side-by-side comparison.
-- Batch outputs with duplicate filenames from different folders are rejected.
-- The UI is Dutch; errors originating from ezdxf may be English.
 - Build scripts and nested DXF integration tests require dependencies to be installed.
 - The existing Qt C++ code has not been completely ported; this is a new implementation.
 
