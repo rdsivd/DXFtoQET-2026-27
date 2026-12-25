@@ -1,9 +1,9 @@
 <<<<<<< HEAD
 # DXF → QElectroTech Converter (Python/PySide6)
+<img width="1254" height="1254" alt="dxftoqet converter" src="https://github.com/user-attachments/assets/ef2d2162-0115-4e08-896a-8d96cbbbcc56" />
 
-## Status
-This is a **first functional implementation / beta**, not a validated replacement
-for the original C++ application. It has not been tested in the target QET version.
+
+
 
 ## Install
 Python 3.10+ required, on Windows or Linux:
