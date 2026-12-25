@@ -51,4 +51,4 @@ or scripts/build_linux.sh. PyInstaller builds are OS-specific and are not prebui
 Program converts dxf files into QET elmt files and DXF project files into QET project files
 
 
->>>>>>> origin/main
+
